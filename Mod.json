@@ -1,0 +1,14 @@
+{
+  "geode": "6.0.0",
+  "gd": {
+    "win": "2.2091",
+    "android": "2.2091",
+    "mac": "2.2091",
+    "ios": "2.2091"
+  },
+  "id": "you.jump-frames",
+  "name": "Jump Frames",
+  "version": "v1.0.0",
+  "developer": "you",
+  "description": "NaN Counter: shows jump windows (in frames) for a macro run."
+}
