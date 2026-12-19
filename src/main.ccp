@@ -1,6 +1,7 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/MenuLayer.hpp>
 #include <chrono>
 using namespace geode::prelude;
 
@@ -28,6 +29,19 @@ static void clearAll() {
     setCp(g_cpNew, nullptr); setCp(g_cpOld, nullptr);
     g_done = false;
 }
+
+class $modify(JFMenu, MenuLayer) {
+    bool init() {
+        if (!MenuLayer::init()) return false;
+        static bool shown = false;
+        if (!shown) {
+            shown = true;
+            Notification::create("Jump Frames v1.2.0 loaded",
+                NotificationIcon::Success, 3.f)->show();
+        }
+        return true;
+    }
+};
 
 class $modify(JFBase, GJBaseGameLayer) {
     void handleButton(bool down, int button, bool p1) {
@@ -113,8 +127,8 @@ class $modify(JFPlay, PlayLayer) {
         Clock::time_point t0;
     };
 
-    void setupHasCompleted() {
-        PlayLayer::setupHasCompleted();
+    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
+        if (!PlayLayer::init(level, useReplay, dontCreateObjects)) return false;
         clearAll();
         m_fields->computing = false;
         m_fields->lastN = -1;
@@ -123,15 +137,15 @@ class $modify(JFPlay, PlayLayer) {
         st->setScale(0.4f);
         st->setAnchorPoint({0, .5f});
         st->setPosition({8.f, 14.f});
-        st->setZOrder(100);
+        st->setZOrder(1000);
         addChild(st);
         m_fields->status = st;
 
-        auto key = levelKey(m_level);
+        auto key = levelKey(level);
         m_fields->frames = Mod::get()->getSavedValue<std::vector<int>>("f_" + key);
         m_fields->widths = Mod::get()->getSavedValue<std::vector<int>>("w_" + key);
         if (m_fields->frames.empty() ||
-            m_fields->frames.size() != m_fields->widths.size()) return;
+            m_fields->frames.size() != m_fields->widths.size()) return true;
 
         static const float B[9][2] = {{10,1e9f},{8,10},{6,8},{5,6},{4,5},{3,4},{2,3},{1,2},{0,1}};
         static const char* N[9] = {"10+","8-10","6-8","5-6","4-5","3-4","2-3","1-2","0-1"};
@@ -139,7 +153,7 @@ class $modify(JFPlay, PlayLayer) {
         auto root = CCNode::create();
         auto h = CCDirector::get()->getWinSize().height;
         root->setPosition({8.f, h - 14.f});
-        root->setZOrder(100);
+        root->setZOrder(1000);
 
         auto title = CCLabelBMFont::create("NAN COUNTER", "bigFont.fnt");
         title->setScale(0.35f);
@@ -166,6 +180,7 @@ class $modify(JFPlay, PlayLayer) {
         m_fields->label = lbl;
 
         addChild(root);
+        return true;
     }
 
     void resetLevel() {
