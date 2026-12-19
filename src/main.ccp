@@ -1,6 +1,7 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <chrono>
 using namespace geode::prelude;
 
 constexpr int K = 10;
@@ -71,44 +72,61 @@ static bool run(PlayLayer* pl, CheckpointObject* cp, int fb,
     return ok;
 }
 
-static std::vector<int> computeWidths(PlayLayer* pl) {
-    std::vector<int> widths;
-    for (size_t j = 0; j < g_jf.size(); j++) {
-        auto [fb, cp] = g_base[j];
-        size_t e = g_ji[j];
-        int f = g_jf[j];
-        if (!cp) { widths.push_back(0); continue; }
+static int widthOne(PlayLayer* pl, size_t j) {
+    auto& b = g_base[j];
+    int fb = b.first;
+    CheckpointObject* cp = b.second;
+    size_t e = g_ji[j];
+    int f = g_jf[j];
+    if (!cp) return 0;
 
-        auto ok = [&](int d) {
-            auto ev = g_ev;
-            if (e > 0 && ev[e].f + d <= ev[e - 1].f) return false;
-            ev[e].f += d;
-            if (e + 1 < ev.size()) {
-                ev[e + 1].f += d;
-                if (e + 2 < ev.size() && ev[e + 1].f >= ev[e + 2].f) return false;
-            }
-            return run(pl, cp, fb, ev, f + 60);
-        };
-
-        int early = 0, late = 0;
-        if (ok(0)) {
-            for (int k = 1; k <= K && ok(-k); k++) early = k;
-            for (int k = 1; k <= K && ok(k); k++) late = k;
+    auto ok = [&](int d) {
+        auto ev = g_ev;
+        if (e > 0 && ev[e].f + d <= ev[e - 1].f) return false;
+        ev[e].f += d;
+        if (e + 1 < ev.size()) {
+            ev[e + 1].f += d;
+            if (e + 2 < ev.size() && ev[e + 1].f >= ev[e + 2].f) return false;
         }
-        widths.push_back(early + late);
+        return run(pl, cp, fb, ev, f + 60);
+    };
+
+    int early = 0, late = 0;
+    if (ok(0)) {
+        for (int k = 1; k <= K && ok(-k); k++) early = k;
+        for (int k = 1; k <= K && ok(k); k++) late = k;
     }
-    return widths;
+    return early + late;
 }
+
+using Clock = std::chrono::steady_clock;
 
 class $modify(JFPlay, PlayLayer) {
     struct Fields {
-        std::vector<int> frames, widths;
+        std::vector<int> frames, widths, res;
         CCLabelBMFont* label = nullptr;
+        CCLabelBMFont* status = nullptr;
+        CheckpointObject* fin = nullptr;
+        bool computing = false;
+        size_t j = 0;
+        int lastN = -1;
+        Clock::time_point t0;
     };
 
     void setupHasCompleted() {
         PlayLayer::setupHasCompleted();
         clearAll();
+        m_fields->computing = false;
+        m_fields->lastN = -1;
+
+        auto st = CCLabelBMFont::create("REC: 0 jumps", "bigFont.fnt");
+        st->setScale(0.4f);
+        st->setAnchorPoint({0, .5f});
+        st->setPosition({8.f, 14.f});
+        st->setZOrder(100);
+        addChild(st);
+        m_fields->status = st;
+
         auto key = levelKey(m_level);
         m_fields->frames = Mod::get()->getSavedValue<std::vector<int>>("f_" + key);
         m_fields->widths = Mod::get()->getSavedValue<std::vector<int>>("w_" + key);
@@ -152,7 +170,7 @@ class $modify(JFPlay, PlayLayer) {
 
     void resetLevel() {
         PlayLayer::resetLevel();
-        if (!g_sim && !g_done) {
+        if (!g_sim && !g_done && !m_fields->computing) {
             g_ev.clear(); g_jf.clear(); g_ji.clear();
             for (auto& b : g_base) if (b.second) b.second->release();
             g_base.clear();
@@ -161,7 +179,7 @@ class $modify(JFPlay, PlayLayer) {
 
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
-        if (g_sim) return;
+        if (g_sim || m_fields->computing) return;
         int p = m_gameState.m_currentProgress;
 
         if (!g_done && p % 12 == 0 && p != g_fNew) {
@@ -169,6 +187,12 @@ class $modify(JFPlay, PlayLayer) {
             g_fOld = g_fNew;
             setCp(g_cpNew, createCheckpoint());
             g_fNew = p;
+        }
+
+        if (!g_done && m_fields->status && m_fields->lastN != (int)g_jf.size()) {
+            m_fields->lastN = (int)g_jf.size();
+            m_fields->status->setString(
+                fmt::format("REC: {} jumps", m_fields->lastN).c_str());
         }
 
         if (!m_fields->label) return;
@@ -182,22 +206,75 @@ class $modify(JFPlay, PlayLayer) {
         m_fields->label->setString("Frames for jump: NaN");
     }
 
-    void levelComplete() {
-        if (!g_sim && !g_done && !g_jf.empty()) {
-            auto fin = createCheckpoint();
-            fin->retain();
-            auto w = computeWidths(this);
-            loadFromCheckpoint(fin);
-            fin->release();
+    void tick(float) {
+        auto f = m_fields.self();
+        if (!f->computing) return;
+
+        auto s = Clock::now();
+        while (f->j < g_jf.size()) {
+            f->res.push_back(widthOne(this, f->j));
+            f->j++;
+            if (std::chrono::duration<double>(Clock::now() - s).count() > 0.012) break;
+        }
+
+        double el = std::chrono::duration<double>(Clock::now() - f->t0).count();
+        size_t total = g_jf.size();
+
+        if (f->j >= total) {
+            loadFromCheckpoint(f->fin);
+            f->fin->release();
+            f->fin = nullptr;
             auto key = levelKey(m_level);
             Mod::get()->setSavedValue("f_" + key, g_jf);
-            Mod::get()->setSavedValue("w_" + key, w);
+            Mod::get()->setSavedValue("w_" + key, f->res);
             g_done = true;
+            f->computing = false;
+            unschedule(schedule_selector(JFPlay::tick));
+            if (f->status) {
+                f->status->setString(fmt::format(
+                    "Done in {:.0f}s! Re-enter the level", el).c_str());
+                f->status->runAction(CCSequence::create(
+                    CCDelayTime::create(6.f), CCFadeOut::create(1.f), nullptr));
+            }
+            return;
+        }
+
+        double left = el / (double)f->j * (double)(total - f->j);
+        if (f->status) {
+            f->status->setString(fmt::format(
+                "Calculating: {}/{} | {:.0f}s | left ~{:.0f}s",
+                f->j, total, el, left).c_str());
+        }
+    }
+
+    void levelComplete() {
+        auto f = m_fields.self();
+        if (!g_sim && !g_done && !f->computing && !g_jf.empty()) {
+            f->fin = createCheckpoint();
+            f->fin->retain();
+            f->res.clear();
+            f->j = 0;
+            f->t0 = Clock::now();
+            f->computing = true;
+            if (f->status) {
+                f->status->stopAllActions();
+                f->status->setOpacity(255);
+                f->status->setString("Calculating: 0/0");
+            }
+            schedule(schedule_selector(JFPlay::tick), 0.f);
+        } else if (!g_sim && !g_done && !f->computing && f->status) {
+            f->status->setString("REC: 0 jumps - nothing recorded");
         }
         PlayLayer::levelComplete();
     }
 
     void onQuit() {
+        auto f = m_fields.self();
+        if (f->computing) {
+            unschedule(schedule_selector(JFPlay::tick));
+            f->computing = false;
+            if (f->fin) { f->fin->release(); f->fin = nullptr; }
+        }
         clearAll();
         PlayLayer::onQuit();
     }
