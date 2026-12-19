@@ -8,7 +8,7 @@
   },
   "id": "you.jump-frames",
   "name": "Jump Frames",
-  "version": "v1.0.0",
+  "version": "v1.1.0",
   "developer": "you",
   "description": "NaN Counter: shows jump windows (in frames) for a macro run."
 }
